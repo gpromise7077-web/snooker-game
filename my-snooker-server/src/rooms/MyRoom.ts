@@ -13,7 +13,16 @@ import {
   computeShotSpeed,
   isBallStopped,
 } from "../shot.js";
-import { buildWalls, HOLES, HEAD_LINE, TABLE_W, TABLE_H } from "../table.js";
+import {
+  buildWalls,
+  HOLES,
+  HEAD_LINE,
+  TABLE_W,
+  TABLE_H,
+  HOLE_CAPTURE,
+  POCKET_PULL_RANGE,
+  POCKET_PULL,
+} from "../table.js";
 
 const BALL_RADIUS_PX = 15;
 const MAX_PULLBACK = 150;
@@ -150,7 +159,8 @@ export class MyRoom extends Room<{ state: MyRoomStateType }> {
       const y = toPixels(p.y);
 
       const inHole = HOLES.some(
-        (h: { x: number; y: number }) => Math.hypot(x - h.x, y - h.y) < 30,
+        (h: { x: number; y: number }) =>
+          Math.hypot(x - h.x, y - h.y) < HOLE_CAPTURE,
       );
       const outside = x < 0 || x > TABLE_W || y < 0 || y > TABLE_H;
 
@@ -174,6 +184,25 @@ export class MyRoom extends Room<{ state: MyRoomStateType }> {
           this.scoreBall(num);
         }
         continue;
+      }
+      // gentle pull: a ball near a pocket mouth is nudged toward it
+      if (num !== 0) {
+        for (const h of HOLES) {
+          const dx = h.x - x;
+          const dy = h.y - y;
+          const d = Math.hypot(dx, dy);
+          if (d > 0 && d < POCKET_PULL_RANGE) {
+            const v = rb.linvel();
+            rb.setLinvel(
+              {
+                x: v.x + (dx / d) * toPhysics(POCKET_PULL),
+                y: v.y + (dy / d) * toPhysics(POCKET_PULL),
+              },
+              true,
+            );
+            break;
+          }
+        }
       }
 
       const b = this.state.balls.get(String(num))!;

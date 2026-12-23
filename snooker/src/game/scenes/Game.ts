@@ -17,6 +17,7 @@ export class Game extends Scene {
   isBeenShot = false;
   forceText: GameObjects.Text;
   niceshotText: GameObjects.Text;
+  groupText: GameObjects.Text;
   guide: GameObjects.Graphics;
   room: Room;
   isWaitingForServer = false;
@@ -24,8 +25,20 @@ export class Game extends Scene {
 
   private balls: Ball[] = [];
   private lastTrays = "";
-  lastTime: number = -1;
+  private myGroup = "";
+  private theirGroup = "";
+  private lastMyGroup = "";
+  private lastStrikeAt = -1000; // NEW: stops the strike sound playing twice
+  private lastPos = new Map<number, { x: number; y: number }>(); // each ball last frame
+  private touching = new Set<string>(); // pairs of balls touching right now
+  private lastCollideAt = -1000;
 
+  lastTime: number = -1;
+  lockedAngle = 0;
+  dragStartX = 0;
+  dragStartY = 0;
+  maxPulled = 0;
+  minPull = 25;
   pullBack = 0;
   stickOffset = 20;
   Max_pullback = 150;
@@ -41,6 +54,8 @@ export class Game extends Scene {
   preload() {
     this.load.setPath("assets");
     this.load.audio("hole", "hole.mp3");
+    this.load.audio("strike", "strike.mp3");
+    this.load.audio("collide", "collide.mp3");
   }
 
   create() {
@@ -55,6 +70,13 @@ export class Game extends Scene {
     this.wasPointerDown = false;
     this.lastTrays = "";
     this.lastTime = -1;
+    this.myGroup = "";
+    this.theirGroup = "";
+    this.lastMyGroup = "";
+    this.lastStrikeAt = -1000;
+    this.lastPos.clear();
+    this.touching.clear();
+    this.lastCollideAt = -1000;
 
     // Create board
     const gameWidth = TABLE_W;
@@ -81,6 +103,18 @@ export class Game extends Scene {
       })
       .setOrigin(0.5)
       .setDepth(200)
+      .setVisible(false);
+
+    // shows which balls you are, after the first pot
+    this.groupText = this.add
+      .text(TABLE_W / 2, TABLE_H / 2 - 60, "", {
+        color: "#ffffff",
+        fontSize: "32px",
+        backgroundColor: "#000000cc",
+        padding: { x: 20, y: 10 },
+      })
+      .setOrigin(0.5)
+      .setDepth(210)
       .setVisible(false);
 
     // Create object balls
@@ -157,6 +191,20 @@ export class Game extends Scene {
         else theirGroup = p.group;
       });
 
+      this.myGroup = myGroup;
+      this.theirGroup = theirGroup;
+
+      // the server just decided my group -> tell me for 3 seconds
+      if (myGroup && !this.lastMyGroup) {
+        const label =
+          myGroup === "solid" ? "You are COLORED" : "You are STRIPES";
+        this.groupText.setText(label).setVisible(true);
+        this.time.delayedCall(3000, () => {
+          this.groupText.setVisible(false);
+        });
+      }
+      this.lastMyGroup = myGroup;
+
       const mine = slots(myGroup);
       const theirs = slots(theirGroup);
 
@@ -224,7 +272,10 @@ export class Game extends Scene {
     });
 
     // When someone shoots (the server moves the balls, this is only the stick)
+    // this message only arrives after the player RELEASES, so this is the
+    // one and only place the strike sound is played
     this.room.onMessage("shoot", (message) => {
+      this.playStrike();
       this.guide.clear();
       const angle = message.angle;
 
@@ -306,7 +357,58 @@ export class Game extends Scene {
     });
   }
 
-  // white aim line: from the cue ball to the first thing it will touch
+  // plays the collide sound when two balls touch for the first time
+  // (louder when they hit harder, silent for balls that only rest together)
+  private checkCollisions() {
+    const R = Ball.RADIUS_PX;
+    const speeds = new Map<number, number>();
+
+    // how far each ball moved since the last frame
+    for (const b of this.balls) {
+      const last = this.lastPos.get(b.num);
+      let d = last ? Math.hypot(b.x - last.x, b.y - last.y) : 0;
+      if (d > 45) d = 0; // a jump (like the white ball coming back), not a hit
+      speeds.set(b.num, d);
+      this.lastPos.set(b.num, { x: b.x, y: b.y });
+    }
+
+    for (let i = 0; i < this.balls.length; i++) {
+      for (let j = i + 1; j < this.balls.length; j++) {
+        const a = this.balls[i];
+        const b = this.balls[j];
+        const key = a.num + "-" + b.num;
+        const isTouching = Math.hypot(a.x - b.x, a.y - b.y) < R * 2 + 1;
+
+        if (isTouching && !this.touching.has(key)) {
+          this.touching.add(key);
+
+          const hit = (speeds.get(a.num) ?? 0) + (speeds.get(b.num) ?? 0);
+          const now = this.time.now;
+
+          if (hit > 1 && now - this.lastCollideAt > 40) {
+            this.lastCollideAt = now;
+            this.sound.play("collide", {
+              volume: Phaser.Math.Clamp(hit / 25, 0.1, 1),
+            });
+          }
+        } else if (!isTouching) {
+          this.touching.delete(key);
+        }
+      }
+    }
+  }
+
+  // NEW: plays the strike sound, but never twice for the same shot
+  // (if the shoot message is handled twice, the second call is ignored)
+  private playStrike() {
+    const now = this.time.now;
+    if (now - this.lastStrikeAt < 300) return;
+    this.lastStrikeAt = now;
+    this.sound.play("strike");
+  }
+
+  // aim line: from the cue ball to the first thing it will touch
+  // (white normally, red when aiming at the other player's group)
   drawGuide(angle: number) {
     const g = this.guide;
     g.clear();
@@ -373,15 +475,29 @@ export class Game extends Scene {
     const ex = ox + dx * bestT;
     const ey = oy + dy * bestT;
 
+    // red when the ball being aimed at is NOT in the shooter's group
+    // (on my turn that is my group, on the opponent's turn it is theirs)
+    const shooterGroup = this.isMyTurn ? this.myGroup : this.theirGroup;
+    let color = 0xffffff;
+    let wrongBall = false;
+
+    if (hitBall && shooterGroup && hitBall.num !== 8) {
+      const hitGroup = hitBall.num >= 9 ? "stripe" : "solid";
+      if (hitGroup !== shooterGroup) {
+        color = 0xff2222;
+        wrongBall = true;
+      }
+    }
+
     // main line
-    g.lineStyle(2, 0xffffff, 0.8);
+    g.lineStyle(2, color, 0.8);
     g.beginPath();
     g.moveTo(ox + dx * R, oy + dy * R);
     g.lineTo(ex, ey);
     g.strokePath();
 
     // ghost cue ball where it will touch
-    g.lineStyle(2, 0xffffff, 0.9);
+    g.lineStyle(2, color, 0.9);
     g.strokeCircle(ex, ey, R);
 
     // direction the hit ball will roll
@@ -390,11 +506,17 @@ export class Game extends Scene {
       const ny = hitBall.y - ey;
       const len = Math.hypot(nx, ny) || 1;
 
-      g.lineStyle(2, 0xffffff, 0.6);
+      g.lineStyle(2, color, 0.6);
       g.beginPath();
       g.moveTo(hitBall.x, hitBall.y);
       g.lineTo(hitBall.x + (nx / len) * 45, hitBall.y + (ny / len) * 45);
       g.strokePath();
+
+      // red ring around the wrong ball so it is easy to see
+      if (wrongBall) {
+        g.lineStyle(3, 0xff2222, 0.9);
+        g.strokeCircle(hitBall.x, hitBall.y, R + 3);
+      }
     }
   }
 
@@ -466,35 +588,72 @@ export class Game extends Scene {
     }
     // Balls only follow what the server says
     for (const b of this.balls) b.smooth();
+
+    // ball hits ball -> collide sound
+    this.checkCollisions();
   }
 
   handleShoot(cueball: Ball) {
     const pointer = this.input.activePointer;
 
-    const angle = Phaser.Math.Angle.Between(
+    let angle = Phaser.Math.Angle.Between(
       cueball.x,
       cueball.y,
       pointer.worldX,
       pointer.worldY,
     );
-    this.drawGuide(angle);
 
+    const justPressed = pointer.isDown && !this.wasPointerDown;
     const justReleased = this.wasPointerDown && !pointer.isDown;
 
-    if (pointer.isDown) {
-      this.pullBack = Math.min(this.pullBack + 5, this.Max_pullback);
-      this.forceText.setVisible(true);
-      const forcePercent = (this.pullBack / this.Max_pullback) * 100;
-      this.forceText.setText(`Force: ${Math.round(forcePercent)}%`);
-    } else if (justReleased && this.pullBack > 0) {
-      // send power (0..1), the server works out the speed
-      this.room.send("shoot", {
-        angle: angle,
-        power: this.pullBack / this.Max_pullback,
-      });
+    // pressing down locks the target (no sound here)
+    if (justPressed) {
+      this.lockedAngle = angle;
+      this.dragStartX = pointer.worldX;
+      this.dragStartY = pointer.worldY;
+      this.maxPulled = 0;
+    }
 
-      this.isWaitingForServer = true;
+    // while the button is down (and on the frame you let go), keep the locked angle
+    if (pointer.isDown || justReleased) {
+      angle = this.lockedAngle;
+    }
+
+    this.drawGuide(angle);
+
+    if (pointer.isDown) {
+      // dragging back pulls the cue
+      const moveX = pointer.worldX - this.dragStartX;
+      const moveY = pointer.worldY - this.dragStartY;
+      const backwards = -(moveX * Math.cos(angle) + moveY * Math.sin(angle));
+
+      this.pullBack = Math.min(Math.max(backwards, 0), this.Max_pullback);
+
+      if (this.pullBack > this.maxPulled) {
+        this.maxPulled = this.pullBack;
+      }
+
+      const forcePercent = (this.maxPulled / this.Max_pullback) * 100;
+      this.forceText.setVisible(this.maxPulled > 0);
+      this.forceText.setText(`Force: ${Math.round(forcePercent)}%`);
+    } else if (justReleased) {
+      // letting go fires the shot (only if you pulled back enough)
+      if (this.maxPulled >= this.minPull) {
+        // send power (0..1), the server works out the speed
+        this.room.send("shoot", {
+          angle: angle,
+          power: this.maxPulled / this.Max_pullback,
+        });
+
+        this.isWaitingForServer = true;
+      }
+
       this.pullBack = 0;
+      this.maxPulled = 0;
+      this.forceText.setVisible(false);
+    } else {
+      this.pullBack = 0;
+      this.maxPulled = 0;
       this.forceText.setVisible(false);
     }
 

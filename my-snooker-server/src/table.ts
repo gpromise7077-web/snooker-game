@@ -6,6 +6,13 @@ export const TABLE_H = 560;
 export const HEAD_LINE = TABLE_W * 0.2;
 export const HOLE_RADIUS = 25;
 
+// a ball falls in when its centre is this close to a pocket centre (px)
+export const HOLE_CAPTURE = 30;
+// balls this close to a pocket are nudged toward it (px)
+export const POCKET_PULL_RANGE = 45;
+// speed added toward the pocket on each physics tick (px per second)
+export const POCKET_PULL = 4;
+
 const D = HOLE_RADIUS + HOLE_RADIUS / 6;
 
 export const HOLES = [
