@@ -86,6 +86,19 @@ export class BotRoom extends Phaser.Scene {
   async create() {
     EventBus.emit("current-scene-ready", this);
 
+    // Quit button / back to menu: stop the match so nothing keeps running
+    const onQuit = () => {
+      this.ready = false;
+      this.sound.stopAll();
+    };
+    EventBus.on("back-to-menu", onQuit);
+
+    this.events.once("shutdown", () => {
+      EventBus.off("back-to-menu", onQuit);
+      this.ready = false;
+      this.sound.stopAll();
+    });
+
     // start from a clean state (Phaser reuses this scene when you come back)
     this.ready = false;
     this.balls = [];
@@ -368,6 +381,7 @@ export class BotRoom extends Phaser.Scene {
   // 4. FIRING THE WHITE BALL (used by the player and by the bot)
   // =====================================================================
   fire(angle: number, power: number) {
+    if (!this.ready) return; // the match was quit
     if (this.shotInProgress) return;
 
     // remember where the white ball is now, in case it falls in a hole
@@ -625,6 +639,7 @@ export class BotRoom extends Phaser.Scene {
   // 6. THE BOT
   // =====================================================================
   botShoot() {
+    if (!this.ready) return; // the match was quit
     if (this.shotInProgress || this.turn !== "bot") return;
 
     const cue = this.ballPos(0);

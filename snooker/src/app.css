@@ -1,1 +1,4 @@
 @import "tailwindcss";
+
+/* a phone held sideways: the screen is short, so the player bar gets smaller */
+@custom-variant short (@media (max-height: 500px));

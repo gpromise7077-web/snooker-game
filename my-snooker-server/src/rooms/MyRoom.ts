@@ -36,6 +36,7 @@ export class MyRoom extends Room<{ state: MyRoomStateType }> {
   private bodies = new Map<number, RAPIER.RigidBody>();
   private shotInProgress = false;
   private pocketedThisShot = false;
+  private cueStart = { x: HEAD_LINE, y: TABLE_H / 2 }; // where the white ball was before the shot
   private timer: { clear(): void } | null = null;
 
   async onCreate(_options: any) {
@@ -77,6 +78,11 @@ export class MyRoom extends Room<{ state: MyRoomStateType }> {
       const speed = computeShotSpeed(power * MAX_PULLBACK, MAX_PULLBACK);
 
       const cue = this.bodies.get(0)!;
+
+      // remember where the white ball is now, in case it falls in a hole
+      const cp = cue.translation();
+      this.cueStart = { x: toPixels(cp.x), y: toPixels(cp.y) };
+
       cue.setLinvel(
         {
           x: toPhysics(Math.cos(message.angle) * speed),
@@ -166,16 +172,18 @@ export class MyRoom extends Room<{ state: MyRoomStateType }> {
 
       if (inHole || outside) {
         if (num === 0) {
+          // white ball fell in: put it back where it was before the shot
+          const spot = this.freeSpot();
           rb.setTranslation(
-            { x: toPhysics(HEAD_LINE), y: toPhysics(TABLE_H / 2) },
+            { x: toPhysics(spot.x), y: toPhysics(spot.y) },
             true,
           );
           rb.setLinvel({ x: 0, y: 0 }, true);
           rb.setAngvel(0, true);
 
           const cb = this.state.balls.get("0")!;
-          cb.x = HEAD_LINE;
-          cb.y = TABLE_H / 2;
+          cb.x = spot.x;
+          cb.y = spot.y;
         } else {
           this.world.removeRigidBody(rb);
           this.bodies.delete(num);
@@ -214,6 +222,36 @@ export class MyRoom extends Room<{ state: MyRoomStateType }> {
     }
 
     if (allStopped) this.endShot();
+  }
+
+  // where the white ball comes back after falling in a hole:
+  // 1. where it was before the shot, 2. the start line, 3. slide back until free
+  private freeSpot() {
+    const first = this.cueStart;
+    if (this.spotIsFree(first.x, first.y)) return first;
+
+    const start = { x: HEAD_LINE, y: TABLE_H / 2 };
+    if (this.spotIsFree(start.x, start.y)) return start;
+
+    for (let x = HEAD_LINE; x > 60; x -= 10) {
+      if (this.spotIsFree(x, TABLE_H / 2)) return { x, y: TABLE_H / 2 };
+    }
+    return start;
+  }
+
+  // true if no other ball is touching this spot
+  private spotIsFree(x: number, y: number) {
+    for (const [num, rb] of this.bodies) {
+      if (num === 0) continue;
+      const p = rb.translation();
+      if (
+        Math.hypot(toPixels(p.x) - x, toPixels(p.y) - y) <
+        BALL_RADIUS_PX * 2 + 2
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private endShot() {
@@ -312,6 +350,12 @@ export class MyRoom extends Room<{ state: MyRoomStateType }> {
     this.state.players.delete(client.sessionId);
 
     if (wasPlaying) {
+      // a player quit mid match: stop the game, the other player goes to the menu
+      this.state.started = false;
+      this.shotInProgress = false;
+      this.timer?.clear();
+      this.timer = null;
+
       this.broadcast("player-left", { playerId: client.sessionId });
       this.clock.setTimeout(() => this.disconnect(), 500);
       return;

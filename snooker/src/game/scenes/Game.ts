@@ -350,10 +350,22 @@ export class Game extends Scene {
     this.room.onMessage("player-left", goBack);
     this.room.onLeave(goBack); // also covers the connection dropping
 
-    // when I leave myself, don't show "Opponent left"
-    this.events.once("shutdown", () => {
+    // when I leave myself (Quit button or menu), tell the server right away
+    // and don't show "Opponent left"
+    let left = false;
+    const leaveRoom = () => {
+      if (left) return;
+      left = true;
       leaving = true;
       this.room.leave?.();
+    };
+
+    EventBus.on("back-to-menu", leaveRoom);
+
+    this.events.once("shutdown", () => {
+      EventBus.off("back-to-menu", leaveRoom);
+      leaveRoom();
+      this.sound.stopAll();
     });
   }
 

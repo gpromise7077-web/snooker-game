@@ -9,6 +9,7 @@ const config: Types.Core.GameConfig = {
   scale: {
     mode: Scale.FIT,
     autoCenter: Scale.CENTER_BOTH,
+    expandParent: false, // the page layout decides the size, not Phaser
     width: TABLE_W,
     height: TABLE_H,
   },
