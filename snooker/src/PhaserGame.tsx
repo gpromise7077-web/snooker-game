@@ -47,7 +47,7 @@ export const PhaserGame = forwardRef<IRefPhaserGame, IProps>(
     }, [ref]);
 
     useEffect(() => {
-      EventBus.on("current-scene-ready", (scene_instance: Phaser.Scene) => {
+      const onReady = (scene_instance: Phaser.Scene) => {
         if (currentActiveScene && typeof currentActiveScene === "function") {
           currentActiveScene(scene_instance);
         }
@@ -57,9 +57,11 @@ export const PhaserGame = forwardRef<IRefPhaserGame, IProps>(
         } else if (ref) {
           ref.current = { game: game.current, scene: scene_instance };
         }
-      });
+      };
+      EventBus.on("current-scene-ready", onReady);
       return () => {
-        EventBus.removeListener("current-scene-ready");
+        // remove only this listener (not the menu's)
+        EventBus.off("current-scene-ready", onReady);
       };
     }, [currentActiveScene, ref]);
 

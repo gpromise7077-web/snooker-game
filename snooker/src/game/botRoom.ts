@@ -63,15 +63,9 @@ export class BotRoom extends Phaser.Scene {
   groupText!: Phaser.GameObjects.Text; // "You are COLORED / STRIPES"
   me!: Ball; // the white ball
   balls: Ball[] = [];
-  // shows the streak on the table
+  // tells the combo container (React) how many pots in a row
   updateStreak() {
-    this.streakText.setText(
-      this.streak >= 3
-        ? "FIRE SHOT READY!"
-        : this.streak > 0
-          ? `Streak ${this.streak}/3`
-          : "",
-    );
+    EventBus.emit("combo-changed", { streak: this.streak });
   }
   // ---------- physics ----------
   world!: RAPIER.World;
@@ -103,9 +97,9 @@ export class BotRoom extends Phaser.Scene {
   level = LEVELS.medium;
   // ---------- fire effect (animation only, physics is not changed) ----------
   activeFire = false; // true while the shot is moving
-  fireEffect!: Phaser.GameObjects.Graphics; // the glow around the white ball
+  fireEffect!: Phaser.GameObjects.Graphics; // flames behind the white ball
+  fireCoat!: Phaser.GameObjects.Graphics; // fire on top of the white ball
   streak = 0; // pots in a row by the player
-  streakText!: Phaser.GameObjects.Text;
 
   constructor() {
     super("BotRoom");
@@ -170,7 +164,10 @@ export class BotRoom extends Phaser.Scene {
     // stick, guide line and texts
     this.stick = new Stick(this, 0, 0);
     this.guide = this.add.graphics().setDepth(50);
-    this.fireEffect = this.add.graphics().setDepth(25);
+    this.fireEffect = this.add.graphics().setDepth(19); // just under the balls (20)
+    this.fireCoat = this.add.graphics().setDepth(21); // just over the balls
+    this.fireEffect.setBlendMode(Phaser.BlendModes.ADD);
+    this.fireCoat.setBlendMode(Phaser.BlendModes.ADD);
 
     this.forceText = this.add
       .text(0, 0, "Force: 0%", { color: "#ffffff", fontSize: "18px" })
@@ -200,10 +197,7 @@ export class BotRoom extends Phaser.Scene {
     // balls
     this.createBalls();
 
-    this.streakText = this.add
-      .text(12, 12, "", { color: "#ffd60a", fontSize: "18px" })
-      .setDepth(300);
-    this.updateStreak();
+    this.updateStreak(); // combo container starts at 0/3
 
     // tell the React panel whose turn it is
     EventBus.emit("change-player", {
@@ -295,6 +289,8 @@ export class BotRoom extends Phaser.Scene {
 
     // the fire follows the white ball while it moves
     if (this.shotInProgress && this.activeFire) this.fireTrail();
+    // 3 pots in a row: the white ball glows while you aim the fire shot
+    else if (!this.shotInProgress) this.chargedGlow();
 
     // the pictures follow the physics
     for (const b of this.balls) b.smooth();
@@ -449,16 +445,14 @@ export class BotRoom extends Phaser.Scene {
     // the strike sound: only here, when the shot is really fired
     this.sound.play("strike");
 
-    // fire effect: a burst now, then a trail while the ball moves
-    // fire only on the player's shot, after 3 pots in a row
+    // fire only on the player's shot, after 3 pots in a row:
+    // a burst on the ball now, then fire on the ball while it moves
     this.activeFire = this.turn === "player" && this.streak >= 3;
     if (this.activeFire) {
       this.fireBurst();
       this.cameras.main.shake(120, 0.004);
+      EventBus.emit("combo-fire"); // the combo container shows the fire shot
     }
-
-    this.fireBurst();
-    this.cameras.main.shake(120, 0.004);
 
     this.guide.clear();
     this.forceText.setVisible(false);
@@ -651,11 +645,18 @@ export class BotRoom extends Phaser.Scene {
     const wasFire = this.activeFire;
     this.activeFire = false;
     this.fireEffect.clear();
+    this.fireCoat.clear();
 
     if (this.turn === "player") {
       this.streak = wasFire ? 0 : this.pocketedThisShot ? this.streak + 1 : 0;
       this.updateStreak();
     }
+
+    // no ball potted: the other player shoots
+    if (!this.pocketedThisShot) {
+      this.turn = this.turn === "player" ? "bot" : "player";
+    }
+    this.pocketedThisShot = false;
 
     EventBus.emit("change-player", {
       turn: this.turn === "player" ? "your-turn" : "opponent-turn",
@@ -954,44 +955,129 @@ export class BotRoom extends Phaser.Scene {
   // a ring of flames that bursts out of the white ball at the strike
   fireBurst() {
     const colors = [0xff3b00, 0xff9500, 0xffd60a];
+    const p = this.ballPos(0);
 
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2;
-      const d = Phaser.Math.Between(30, 60);
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const d = Phaser.Math.Between(35, 75);
       this.spark(
-        this.me.x,
-        this.me.y,
+        p.x,
+        p.y,
         Phaser.Utils.Array.GetRandom(colors),
         Math.cos(a) * d,
         Math.sin(a) * d,
-        Phaser.Math.Between(4, 8),
-        450,
+        Phaser.Math.Between(4, 9),
+        500,
       );
     }
   }
 
-  // a flickering glow and rising flames that follow the white ball
+  // fire ON the white ball: a glow around it, flames on top of it,
+  // and flames streaming out behind it (the way it came from)
   fireTrail() {
-    const x = this.me.x;
-    const y = this.me.y;
-    const g = this.fireEffect;
-    g.clear();
+    const p = this.ballPos(0);
+    const x = p.x;
+    const y = p.y;
+    const v = this.bodies.get(0)!.linvel();
+    const speed = Math.hypot(v.x, v.y);
 
-    // glow around the ball that flickers
-    g.fillStyle(0xff6a00, 0.25 + 0.1 * Math.sin(this.time.now / 40));
-    g.fillCircle(x, y, R + 9);
+    // the direction BEHIND the ball
+    const bx = speed > 0 ? -v.x / speed : 0;
+    const by = speed > 0 ? -v.y / speed : -1;
+    const px = -by; // sideways
+    const py = bx;
 
-    // flames that rise from the ball
+    const flicker = 0.5 + 0.5 * Math.sin(this.time.now / 45);
+
+    // 1. behind the ball: flame tongues (big orange, then yellow, then white-hot)
+    const back = this.fireEffect;
+    back.clear();
+    const tongues = [
+      { len: 70, w: 15, color: 0xff3b00, a: 0.55 },
+      { len: 52, w: 11, color: 0xff9500, a: 0.6 },
+      { len: 34, w: 7, color: 0xffe066, a: 0.7 },
+    ];
+    for (const t of tongues) {
+      for (let k = -1; k <= 1; k++) {
+        const len =
+          t.len * (0.75 + 0.5 * Math.random()) * (speed > 0 ? 1 : 0.4);
+        const off = k * 8;
+        back.fillStyle(t.color, t.a);
+        back.fillTriangle(
+          x + px * (off - t.w),
+          y + py * (off - t.w),
+          x + px * (off + t.w),
+          y + py * (off + t.w),
+          x + bx * len + px * off * 0.4,
+          y + by * len + py * off * 0.4,
+        );
+      }
+    }
+    // glow around the ball
+    back.fillStyle(0xff5a00, 0.28 + 0.12 * flicker);
+    back.fillCircle(x, y, R + 14);
+    back.fillStyle(0xff9500, 0.3 + 0.1 * flicker);
+    back.fillCircle(x, y, R + 8);
+
+    // 2. on top of the ball: the ball itself burns
+    const top = this.fireCoat;
+    top.clear();
+    top.fillStyle(0xff7a00, 0.28 + 0.14 * flicker);
+    top.fillCircle(x, y, R);
+    top.fillStyle(0xffd60a, 0.18 + 0.1 * flicker);
+    top.fillCircle(x - 3, y - 3, R * 0.55);
+    // small flames licking up from the ball's edge
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + this.time.now / 160;
+      const r1 = R * 0.85;
+      const r2 = R + 5 + 6 * Math.random();
+      top.fillStyle(k % 2 ? 0xffb02e : 0xff5a00, 0.7);
+      top.fillTriangle(
+        x + Math.cos(a - 0.25) * r1,
+        y + Math.sin(a - 0.25) * r1,
+        x + Math.cos(a + 0.25) * r1,
+        y + Math.sin(a + 0.25) * r1,
+        x + Math.cos(a) * r2,
+        y + Math.sin(a) * r2,
+      );
+    }
+
+    // 3. sparks that fly off the ball
     for (let i = 0; i < 2; i++) {
       this.spark(
         x + Phaser.Math.Between(-6, 6),
         y + Phaser.Math.Between(-6, 6),
         Phaser.Utils.Array.GetRandom([0xff3b00, 0xff9500, 0xffd60a]),
-        Phaser.Math.Between(-12, 12),
-        Phaser.Math.Between(-30, -8),
-        Phaser.Math.Between(5, 9),
+        bx * Phaser.Math.Between(10, 40) + Phaser.Math.Between(-14, 14),
+        by * Phaser.Math.Between(10, 40) + Phaser.Math.Between(-14, 14),
+        Phaser.Math.Between(4, 8),
         420,
       );
     }
+  }
+
+  // after 3 pots in a row the white ball glows, so you know the next shot is on fire
+  chargedGlow() {
+    const top = this.fireCoat;
+    const back = this.fireEffect;
+
+    if (!(this.turn === "player" && this.streak >= 3)) {
+      top.clear();
+      back.clear();
+      return;
+    }
+
+    const p = this.ballPos(0);
+    const pulse = 0.5 + 0.5 * Math.sin(this.time.now / 160);
+
+    back.clear();
+    back.fillStyle(0xff5a00, 0.25 + 0.15 * pulse);
+    back.fillCircle(p.x, p.y, R + 10 + 4 * pulse);
+    back.fillStyle(0xff9500, 0.3);
+    back.fillCircle(p.x, p.y, R + 5);
+
+    top.clear();
+    top.fillStyle(0xffa000, 0.18 + 0.1 * pulse);
+    top.fillCircle(p.x, p.y, R);
   }
 }
