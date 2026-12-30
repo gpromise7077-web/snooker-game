@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { Scene } from "phaser";
 import { Client, Room } from "@colyseus/sdk";
+import { FaRobot, FaUsers } from "react-icons/fa";
 import { EventBus } from "./game/EventBus";
-import { FaRobot } from "react-icons/fa";
-import { LuUsers } from "react-icons/lu";
+
+const PVP_OPEN = false; // change to true when multiplayer is ready
+type Level = "easy" | "medium" | "hard";
+
 const client = new Client("http://localhost:2567");
 
 export default function Menu() {
   const [visible, setVisible] = useState(true);
   const [waiting, setWaiting] = useState(false);
+  const [choosing, setChoosing] = useState(false); // choosing the bot level
 
-  const sceneRef = useRef<Scene | null>(null); // any active Phaser scene
+  const sceneRef = useRef<Scene | null>(null);
   const roomRef = useRef<Room | null>(null);
   const joining = useRef(false);
 
@@ -20,11 +24,13 @@ export default function Menu() {
       sceneRef.current = scene;
     };
     EventBus.on("current-scene-ready", ready);
+    EventBus.emit("menu-ready"); // ask Boot to announce itself again
     return () => {
       EventBus.off("current-scene-ready", ready);
     };
   }, []);
 
+  // back to the menu (from the Leave button or when the opponent leaves)
   useEffect(() => {
     const back = async () => {
       try {
@@ -33,6 +39,7 @@ export default function Menu() {
       roomRef.current = null;
       joining.current = false;
       setWaiting(false);
+      setChoosing(false);
       setVisible(true);
       sceneRef.current?.scene.start("Boot");
     };
@@ -47,7 +54,7 @@ export default function Menu() {
   };
 
   const playOnline = async () => {
-    if (joining.current || !sceneRef.current) return; // ignore extra clicks
+    if (!PVP_OPEN || joining.current || !sceneRef.current) return;
     joining.current = true;
     setWaiting(true);
 
@@ -82,14 +89,18 @@ export default function Menu() {
     setWaiting(false);
   };
 
-  const playBot = () => {
-    if (joining.current || !sceneRef.current) return;
+  const playBot = (difficulty: Level) => {
+    if (!sceneRef.current) return;
     setVisible(false);
+    setChoosing(false);
     EventBus.emit("start-bot-game");
-    startScene("BotRoom");
+    startScene("BotRoom", { difficulty });
   };
 
   if (!visible) return null;
+
+  const btn =
+    "flex items-center justify-center gap-2 rounded-lg border border-green-200 bg-[#1a914b] py-3 font-medium hover:brightness-110";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#70190d]">
@@ -102,26 +113,49 @@ export default function Menu() {
         {waiting ? (
           <div className="flex flex-col gap-3">
             <p className="py-3 text-lg">Waiting for opponent...</p>
-            <button
-              onClick={cancelWaiting}
-              className="rounded-lg border border-green-200 bg-[#1a914b] py-3 font-medium hover:brightness-110"
-            >
+            <button onClick={cancelWaiting} className={btn}>
               Cancel
+            </button>
+          </div>
+        ) : choosing ? (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-green-200">Choose the bot level</p>
+            <button onClick={() => playBot("easy")} className={btn}>
+              Easy
+            </button>
+            <button onClick={() => playBot("medium")} className={btn}>
+              Medium
+            </button>
+            <button onClick={() => playBot("hard")} className={btn}>
+              Hard
+            </button>
+            <button
+              onClick={() => setChoosing(false)}
+              className="py-2 text-sm text-green-200 hover:text-white"
+            >
+              Back
             </button>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
             <button
               onClick={playOnline}
-              className="flex items-center justify-center gap-2 rounded-lg bg-[#f4f4ee] py-3 font-medium text-[#0a5c2e] hover:brightness-95"
+              disabled={!PVP_OPEN}
+              className={`flex items-center justify-center gap-2 rounded-lg bg-[#f4f4ee] py-3 font-medium text-[#0a5c2e] ${
+                PVP_OPEN
+                  ? "hover:brightness-95"
+                  : "cursor-not-allowed opacity-60"
+              }`}
             >
-              <LuUsers size={20} /> Play online
+              <FaUsers size={18} /> Play online
+              {!PVP_OPEN && (
+                <span className="rounded bg-[#0a5c2e] px-2 py-0.5 text-xs text-white">
+                  Coming soon
+                </span>
+              )}
             </button>
-            <button
-              onClick={playBot}
-              className="flex items-center justify-center gap-2 rounded-lg border border-green-200 bg-[#1a914b] py-3 font-medium hover:brightness-110"
-            >
-              <FaRobot size={20} /> Play vs bot
+            <button onClick={() => setChoosing(true)} className={btn}>
+              <FaRobot size={18} /> Play vs bot
             </button>
           </div>
         )}

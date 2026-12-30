@@ -26,6 +26,33 @@ const POCKET_CATCH = 38; // a ball this close to a hole falls in (bigger = easie
 
 type Who = "player" | "bot";
 
+type Level = "easy" | "medium" | "hard";
+
+// how good each bot is
+const LEVELS = {
+  easy: {
+    error: 0.1,
+    minPower: 0.3,
+    maxPower: 0.7,
+    mistakeChance: 0.35,
+    thinkMs: 1600,
+  },
+  medium: {
+    error: 0.025,
+    minPower: 0.4,
+    maxPower: 0.9,
+    mistakeChance: 0.1,
+    thinkMs: 1000,
+  },
+  hard: {
+    error: 0.006,
+    minPower: 0.5,
+    maxPower: 0.95,
+    mistakeChance: 0,
+    thinkMs: 700,
+  },
+};
+
 export class BotRoom extends Phaser.Scene {
   // ---------- drawing ----------
   board!: Board;
@@ -36,7 +63,16 @@ export class BotRoom extends Phaser.Scene {
   groupText!: Phaser.GameObjects.Text; // "You are COLORED / STRIPES"
   me!: Ball; // the white ball
   balls: Ball[] = [];
-
+  // shows the streak on the table
+  updateStreak() {
+    this.streakText.setText(
+      this.streak >= 3
+        ? "FIRE SHOT READY!"
+        : this.streak > 0
+          ? `Streak ${this.streak}/3`
+          : "",
+    );
+  }
   // ---------- physics ----------
   world!: RAPIER.World;
   bodies = new Map<number, RAPIER.RigidBody>(); // ball number -> physics body
@@ -64,13 +100,19 @@ export class BotRoom extends Phaser.Scene {
   lastPos = new Map<number, { x: number; y: number }>(); // each ball last frame
   touching = new Set<string>(); // pairs of balls touching right now
   lastCollideAt = -1000;
-
+  level = LEVELS.medium;
   // ---------- fire effect (animation only, physics is not changed) ----------
   activeFire = false; // true while the shot is moving
   fireEffect!: Phaser.GameObjects.Graphics; // the glow around the white ball
+  streak = 0; // pots in a row by the player
+  streakText!: Phaser.GameObjects.Text;
 
   constructor() {
     super("BotRoom");
+  }
+
+  init(data: { difficulty?: Level }) {
+    this.level = LEVELS[data?.difficulty ?? "medium"];
   }
 
   preload() {
@@ -116,6 +158,7 @@ export class BotRoom extends Phaser.Scene {
     this.lastPos.clear();
     this.touching.clear();
     this.lastCollideAt = -1000;
+    this.streak = 0;
 
     await RAPIER.init();
 
@@ -156,6 +199,11 @@ export class BotRoom extends Phaser.Scene {
 
     // balls
     this.createBalls();
+
+    this.streakText = this.add
+      .text(12, 12, "", { color: "#ffd60a", fontSize: "18px" })
+      .setDepth(300);
+    this.updateStreak();
 
     // tell the React panel whose turn it is
     EventBus.emit("change-player", {
@@ -402,7 +450,13 @@ export class BotRoom extends Phaser.Scene {
     this.sound.play("strike");
 
     // fire effect: a burst now, then a trail while the ball moves
-    this.activeFire = true;
+    // fire only on the player's shot, after 3 pots in a row
+    this.activeFire = this.turn === "player" && this.streak >= 3;
+    if (this.activeFire) {
+      this.fireBurst();
+      this.cameras.main.shake(120, 0.004);
+    }
+
     this.fireBurst();
     this.cameras.main.shake(120, 0.004);
 
@@ -593,14 +647,15 @@ export class BotRoom extends Phaser.Scene {
   endShot() {
     this.shotInProgress = false;
 
-    // the fire goes out when the balls stop
+    // the fire shot uses up the streak; otherwise count pots in a row
+    const wasFire = this.activeFire;
     this.activeFire = false;
     this.fireEffect.clear();
 
-    if (!this.pocketedThisShot) {
-      this.turn = this.turn === "player" ? "bot" : "player";
+    if (this.turn === "player") {
+      this.streak = wasFire ? 0 : this.pocketedThisShot ? this.streak + 1 : 0;
+      this.updateStreak();
     }
-    this.pocketedThisShot = false;
 
     EventBus.emit("change-player", {
       turn: this.turn === "player" ? "your-turn" : "opponent-turn",
@@ -609,7 +664,7 @@ export class BotRoom extends Phaser.Scene {
     });
 
     if (this.turn === "bot") {
-      this.time.delayedCall(1000, () => this.botShoot());
+      this.time.delayedCall(this.level.thinkMs, () => this.botShoot());
     }
   }
 
@@ -689,7 +744,7 @@ export class BotRoom extends Phaser.Scene {
     }
 
     // no clean pocket shot: hit the nearest ball
-    if (!isFinite(best.score)) {
+    if (!isFinite(best.score) || Math.random() < this.level.mistakeChance) {
       let nearest = Infinity;
       for (const n of nums) {
         const b = this.ballPos(n);
@@ -706,9 +761,11 @@ export class BotRoom extends Phaser.Scene {
     }
 
     // a little error so the bot is not perfect, and the bot's own power
-    const angle = best.angle + (Math.random() - 0.5) * 0.05;
-    const power = Math.min(0.9, Math.max(0.4, 0.3 + best.dist / 1000));
-
+    const angle = best.angle + (Math.random() - 0.5) * 2 * this.level.error;
+    const power = Math.min(
+      this.level.maxPower,
+      Math.max(this.level.minPower, 0.3 + best.dist / 1000),
+    );
     // show the bot aiming: the stick pulls back slowly, with the guide line
     this.drawGuide(angle);
     const steps = 16;
